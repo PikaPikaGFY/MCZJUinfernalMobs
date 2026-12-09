@@ -3,6 +3,7 @@ package com.infernalmobs.service;
 import com.infernalmobs.api.InfernalMobHandle;
 import com.infernalmobs.api.InfernalLootReward;
 import com.infernalmobs.api.event.mob.InfernalMobDropEvent;
+import com.infernalmobs.api.event.mob.InfernalMobUltimateLootDropEvent;
 import com.infernalmobs.config.UltimateLootConfig.LootReward;
 import com.infernalmobs.config.LootConfig;
 import com.infernalmobs.config.LootConfig.RewardEntry;
@@ -14,15 +15,20 @@ import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.minimessage.tag.resolver.Placeholder;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.Bukkit;
+import org.bukkit.Material;
+import org.bukkit.NamespacedKey;
 import org.bukkit.entity.Item;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ThreadLocalRandom;
 
@@ -33,6 +39,7 @@ public class LootService {
 
     private static final String DEFAULT_BROADCAST_MESSAGE =
             "<gold>恭喜欧皇<green><player></green><gold>获得了<white><item></white>!";
+    private static final NamespacedKey ITEM_CREATOR_ID = new NamespacedKey("mczju", "mi_id");
 
     private final JavaPlugin plugin;
     private final LootConfig config;
@@ -177,7 +184,8 @@ public class LootService {
      * 聚合的死亡掉落统一落世界：先广播 {@link InfernalMobDropEvent}（监听器可追加 / 删除 / 取消），
      * 未被取消则逐个以无敌实体掉落在怪物位置。
      */
-    public void flushDeathDrops(LivingEntity entity, MobState mobState, Player killer, List<ItemStack> drops) {
+    public void flushDeathDrops(LivingEntity entity, MobState mobState, Player killer, List<ItemStack> drops,
+                                Map<ItemStack, UltimateLootDrop> ultimateDrops) {
         if (drops == null || drops.isEmpty()) return;
         InfernalMobHandle handle = new InfernalMobHandle(entity,
                 mobState.getProfile().getLevel(), mobState.getProfile().getAffixIds());
@@ -185,9 +193,29 @@ public class LootService {
                 entity, handle, mobState.getProfile().getLevel(), killer, drops);
         plugin.getServer().getPluginManager().callEvent(dropEvent);
         if (dropEvent.isCancelled()) return;
+
+        List<InfernalMobUltimateLootDropEvent> ultimateEvents =
+                ultimateDrops.isEmpty() ? List.of() : new ArrayList<>(ultimateDrops.size());
         for (ItemStack stack : dropEvent.getDrops()) {
             if (stack == null || stack.getType().isAir() || stack.getAmount() <= 0) continue;
-            dropInvulnerable(entity.getWorld().dropItemNaturally(entity.getLocation(), stack));
+            Item dropped = entity.getWorld().dropItemNaturally(entity.getLocation(), stack);
+            dropInvulnerable(dropped);
+            if (killer == null || ultimateDrops.isEmpty() || dropped == null || !dropped.isValid()) continue;
+
+            // 按原对象追踪奖励。监听器重复添加同一引用时，只归属原先的一笔奖励。
+            UltimateLootDrop ultimate = ultimateDrops.get(stack);
+            if (ultimate == null) continue;
+            ItemStack landed = dropped.getItemStack();
+            if (ultimate.creatorId() != null && landed.getAmount() > 0 && landed.getType() == ultimate.material()
+                    && Objects.equals(ultimate.creatorId(), getCreatorId(landed))) {
+                ultimateDrops.remove(stack);
+                ultimateEvents.add(new InfernalMobUltimateLootDropEvent(handle, killer,
+                        ultimate.lootId(), ultimate.itemId(), landed.getAmount(), ultimate.compensation()));
+            }
+        }
+        // 本批掉落循环完成后再通知外部监听器。
+        for (InfernalMobUltimateLootDropEvent event : ultimateEvents) {
+            plugin.getServer().getPluginManager().callEvent(event);
         }
     }
 
@@ -259,16 +287,29 @@ public class LootService {
 
     private record RolledReward(RewardEntry entry, ItemStack itemStack) {}
 
+    public record UltimateLootDrop(String lootId, String itemId, boolean compensation,
+                                   Material material, String creatorId) {}
+
+    private static String getCreatorId(ItemStack stack) {
+        var data = stack.getPersistentDataContainer();
+        return data.has(ITEM_CREATOR_ID, PersistentDataType.STRING)
+                ? data.get(ITEM_CREATOR_ID, PersistentDataType.STRING)
+                : null;
+    }
+
     /** 在怪物死亡位置执行证章抽取，证章掉落不受 replace-vanilla-drops 影响。 */
     public void processUltimateLootDrop(UltimateLootService.LootAward award,
                                  String playerId, LivingEntity entity, Player killer, int level,
-                                 UltimateLootService lootService, List<ItemStack> collect) {
+                                 UltimateLootService lootService, List<ItemStack> collect,
+                                 Map<ItemStack, UltimateLootDrop> ultimateDrops) {
         LootReward reward = award.rule().reward;
         Optional<ItemStack> opt = ItemCreatorBridge.createItem(plugin, reward.itemId, award.amount());
         if (opt.isEmpty() || opt.get().getType().isAir()) return;
 
         ItemStack toDrop = opt.get().clone();
         collectDrop(collect, entity, toDrop);
+        ultimateDrops.put(toDrop, new UltimateLootDrop(award.rule().id, reward.itemId,
+                award.compensation(), toDrop.getType(), getCreatorId(toDrop)));
         if (lootService != null && playerId != null) {
             lootService.recordObtained(playerId, award.rule().id, award.amount());
         }

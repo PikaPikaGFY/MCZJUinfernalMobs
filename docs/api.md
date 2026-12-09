@@ -2,7 +2,7 @@
 
 本文档介绍如何让其他插件（如 MagicItems、异色炒鸡、炒鸡渔夫等）对接炒鸡怪插件的公开 API。
 
-- 版本：稳定 API（`apiVersion() = 3`）
+- 版本为 1.5.8（`apiVersion() = 4`）。
 - 依赖方式：软依赖 + `ServicesManager`（无需硬依赖，炒鸡缺失时正常降级）
 - 环境：Paper API `26.2.build` 或更高版本、JDK 25
 
@@ -26,7 +26,7 @@
     <dependency>
         <groupId>com.github.mczju-ops</groupId>
         <artifactId>MCZJUInfernalMobs-API</artifactId>
-        <version>1.5.6</version>
+        <version>1.5.8</version>
         <scope>provided</scope>
     </dependency>
 </dependencies>
@@ -98,7 +98,7 @@ public final class MyPlugin extends JavaPlugin {
 | `List<InfernalUltimateLootStatus> getUltimateLootStatuses(UUID playerId)` | 获取玩家当前有效的保底规则、进度与奖励信息                                          |
 | `LivingEntity spawnInfernalMob(EntityType type, Location loc, int level, List<String> affixSkillIds)` | 主动生成炒鸡怪（触发 `InfernalMobSpawnEvent`）                            |
 | `LivingEntity spawnInfernalMob(EntityType type, Location loc, int level, List<String> affixSkillIds, Vector velocity)` | 同上，并施加初始速度（如钓海怪弹射）                                             |
-| `int apiVersion()` | API 版本（当前 3）                                                   |
+| `int apiVersion()` | 服务接口版本（当前 4）                                                   |
 
 `spawnInfernalMob` 返回 `null` 表示生成失败（类型/位置无效、词条全无效、或生成事件被取消）。
 
@@ -106,7 +106,7 @@ public final class MyPlugin extends JavaPlugin {
 只统计 Bukkit 判定由玩家击杀的炒鸡怪，包含受保护小动物；不保留玩家维度。
 两个方法均只复制内存数据，支持异步调用；返回的 Map 不可修改，且不会随之后的击杀更新。
 没有记录的实体类型不出现在 Map 中；指定等级小于 1 或无记录时返回空 Map。
-这两种查询分别获取各自调用时刻的快照。新增方法需要 API 1.5.6 及包含对应实现的新版本体，`apiVersion()` 当前为 3。
+这两种查询分别获取各自调用时刻的快照。两个方法自 API 1.5.6 起提供，运行时需要包含对应实现的炒鸡插件。
 
 ```java
 Map<String, Long> allTypes = api.getMobKillStats();
@@ -250,7 +250,7 @@ for (InfernalUltimateLootStatus status
 - 装配型 `STAT` 词条不经过 Attempt/Triggered 链路；`1up` 虽为 `STAT`，但在血量跨过阈值时运行期发动，因此属于 Triggered。
 - 每个词条仍有专属事件类：运行期发动事件位于 `event.affix.triggered`，装配生效事件位于 `event.affix.equipped`。
 - Attempt、Triggered 与 Equipped 事件都继承公共抽象基类 `InfernalAffixEvent`。
-- 另有 4 个与词条触发无关的生命周期事件：`InfernalMobSpawnEvent`（生成）、`InfernalMobDropEvent`（掉落）、`InfernalMobKillEvent`（击杀）、`InfernalMobLootRollEvent`（调整死亡等级池抽取次数，API 1.5.3 新增）。
+- 怪物生命周期事件覆盖生成、击杀、普通等级池抽取、终极战利品抽取、聚合掉落和终极战利品实际落地。
 
 ### 3.2 InfernalAffixAttemptEvent —— 尝试触发（可取消）
 
@@ -524,7 +524,24 @@ public void onLootRoll(InfernalMobLootRollEvent event) {
 
 多个监听器应基于当前 `getRollCount()` 修改，以支持加成叠加；`MONITOR` 只观察最终值。已有基础配置超过 100 次时，本次死亡实际次数也截断为 100。直接调用 `rollLevelLootItems/Rewards` 不触发本事件，其原有抽取行为不变。
 
-编译期需使用 API 1.5.6，运行时需使用包含此事件的新炒鸡插件。`apiVersion() = 3` 表示当前证章查询字段契约；事件类是否存在仍应通过可选前置插件和类加载隔离处理。API 尚未发布到 JitPack 时，先在 API 项目执行 `mvn install` 安装 1.5.6 到本地仓库，再构建炒鸡插件。
+编译期需使用 API 1.5.8，运行时需使用包含此事件的新炒鸡插件。API 事件类通过软依赖插件提供，接入方应在炒鸡插件缺失时跳过相关监听器注册。
+
+---
+
+### 3.9 InfernalMobUltimateLootDropEvent —— 终极战利品实际落地（API 1.5.8）
+
+事件位于 `com.infernalmobs.api.event.mob`，在本次死亡掉落处理完成后，为成功生成到世界的每笔终极战利品同步广播一次。事件不可取消。同次击杀同时产出自然掉落和保底补发时，两笔分别广播。若聚合掉落被取消，或证章被移除、换成另一个物品堆、修改物品类型或 ItemCreator 标识，则该笔奖励不会广播此事件。
+
+| 方法 | 说明 |
+| --- | --- |
+| `getKiller()` | 该笔奖励归属的击杀玩家 |
+| `getEntity()` / `getHandle()` / `getLevel()` | 被击杀的怪物、句柄与等级 |
+| `getLootId()` | `loot/ultimate-loot.yml` 中的规则 ID，进度条件可以用它匹配证章规则 |
+| `getItemId()` | 该规则配置的物品 ID |
+| `getAmount()` | 物品实体生成到世界时的实际件数 |
+| `isCompensation()` | 这笔奖励是否为保底补发 |
+
+`InfernalMobUltimateLootRollEvent` 在自然掉落判定和积分累加前提供本次匹配的规则与掉率。本节的事件提供的是落地结果，玩家拾取物品由游戏另行处理。编译期使用 API 1.5.8，运行时需要包含此事件的炒鸡插件。
 
 ---
 

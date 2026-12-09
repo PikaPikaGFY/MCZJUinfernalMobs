@@ -65,7 +65,7 @@
 <dependency>
     <groupId>com.github.mczju-ops</groupId>
     <artifactId>MCZJUInfernalMobs-API</artifactId>
-        <version>1.5.6</version>
+        <version>1.5.8</version>
     <scope>provided</scope>
 </dependency>
 ```

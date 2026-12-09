@@ -38,7 +38,9 @@ import org.bukkit.event.entity.ProjectileHitEvent;
 import org.bukkit.inventory.ItemStack;
 
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 战斗事件监听，将事件委托给 CombatService 处理。
@@ -167,11 +169,16 @@ public class CombatListener implements Listener {
                         plugin.getServer().getPluginManager().callEvent(rollEvent);
                         deathLootRolls = rollEvent.getRollCount();
                     }
+                    Map<ItemStack, LootService.UltimateLootDrop> ultimateDrops = Map.of();
                     if (ultimateLootService != null && loot != null && loot.isItemCreatorAvailable()) {
-                        for (UltimateLootService.LootAward award : ultimateLootService.settle(
-                                killHandle, killer, state.isMamaChild())) {
-                            loot.processUltimateLootDrop(award, uuid, entity, killer, mobLevel,
-                                    ultimateLootService, pluginDrops);
+                        List<UltimateLootService.LootAward> awards = ultimateLootService.settle(
+                                killHandle, killer, state.isMamaChild());
+                        if (!awards.isEmpty()) {
+                            ultimateDrops = new IdentityHashMap<>();
+                            for (UltimateLootService.LootAward award : awards) {
+                                loot.processUltimateLootDrop(award, uuid, entity, killer, mobLevel,
+                                        ultimateLootService, pluginDrops, ultimateDrops);
+                            }
                         }
                     }
                     // 常规等级池抽取
@@ -185,7 +192,7 @@ public class CombatListener implements Listener {
                     }
                     // 聚合的插件掉落：触发掉落事件（可追加/删除/取消）后统一落世界
                     if (loot != null) {
-                        loot.flushDeathDrops(entity, state, killer, pluginDrops);
+                        loot.flushDeathDrops(entity, state, killer, pluginDrops, ultimateDrops);
                     }
                 } else {
                     // 非玩家击杀：清空炒鸡经验加成与原版掉落，仅播报抢人头
